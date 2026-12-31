@@ -1,0 +1,17 @@
+name = "worldfold"
+version = "0.1.0"
+description = "Minimal-TCB, zero-Mathlib Lean 4 certificate specification and soundness library for optimization, causal inference, risk, AI safety, and IEEE-754 bridges"
+keywords = ["verification", "certificates", "optimization", "causal-inference", "ieee754", "zero-mathlib"]
+license = "Apache-2.0"
+defaultTargets = ["WorldFold"]
+
+[leanOptions]
+autoImplicit = false
+relaxedAutoImplicit = false
+
+[[lean_lib]]
+name = "WorldFold"
+
+[[lean_lib]]
+name = "Examples"
+globs = ["Examples.+"]

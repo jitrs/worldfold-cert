@@ -1,0 +1,108 @@
+name: Verify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify TCB SHA-256 manifest
+        run: sha256sum -c TCB_MANIFEST.sha256
+
+      - name: Static soundness redline check
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          forbidden = [
+              r'\bsorry\b',
+              r'\baxiom\b',
+              r'\bnative_decide\b',
+              r'\bunsafe\b',
+              r'\bimplemented_by\b',
+              r'@\[extern\b',
+          ]
+          pattern = re.compile('|'.join(forbidden))
+
+          def strip_comments(src: str) -> str:
+              out = []
+              i, n, depth = 0, len(src), 0
+              while i < n:
+                  if depth == 0 and src[i:i+2] == '--':
+                      while i < n and src[i] != '\n':
+                          i += 1
+                  elif src[i:i+2] == '/-':
+                      depth += 1
+                      i += 2
+                  elif depth > 0 and src[i:i+2] == '-/':
+                      depth -= 1
+                      i += 2
+                  elif depth == 0:
+                      out.append(src[i])
+                      i += 1
+                  else:
+                      i += 1
+              return ''.join(out)
+
+          files = [pathlib.Path('WorldFold.lean')]
+          files += sorted(pathlib.Path('WorldFold').glob('*.lean'))
+          files += sorted(pathlib.Path('Examples').glob('*.lean'))
+
+          errors = []
+          for f in files:
+              clean = strip_comments(f.read_text(encoding='utf-8'))
+              for m in pattern.finditer(clean):
+                  errors.append(f'{f}: forbidden token `{m.group(0)}`')
+
+          if errors:
+              print('\n'.join(errors), file=sys.stderr)
+              sys.exit(1)
+          print(f'Static redline check passed ({len(files)} files).')
+          PY
+
+      - name: Install Lean toolchain via elan
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build WorldFold
+        run: lake build
+
+      - name: Build Examples & audit axioms
+        run: |
+          set -o pipefail
+          lake build Examples 2>&1 | tee examples.log
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          allowed = {'propext', 'Classical.choice', 'Quot.sound'}
+          text = pathlib.Path('examples.log').read_text(encoding='utf-8')
+          matches = re.findall(r"depends on axioms:\s*\[([^\]]*)\]", text, flags=re.S)
+          if not matches:
+              print('No `#print axioms` output found in Examples build.', file=sys.stderr)
+              sys.exit(1)
+          bad = []
+          for raw in matches:
+              axioms = {a.strip() for a in raw.split(',') if a.strip()}
+              extra = axioms - allowed
+              if extra:
+                  bad.append(f'Forbidden axioms: {sorted(extra)}')
+          if bad:
+              print('\n'.join(bad), file=sys.stderr)
+              sys.exit(1)
+          print(f'Axiom audit passed ({len(matches)} theorems checked, foundational axioms only).')
+          PY
+
+      - name: Replay .olean environments with leanchecker
+        run: lake env leanchecker WorldFold
